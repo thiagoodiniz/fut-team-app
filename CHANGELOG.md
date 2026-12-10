@@ -2,21 +2,25 @@
 
 Todas as modificações relevantes deste projeto são documentadas neste arquivo.
 
-## [Unreleased]
-
-### Corrigido
-- **Ocultar Usuário Master/Manager em Membros do Time:** O endpoint `/teams/active/members` agora exclui usuários com flag `isManager: true` da listagem de membros do clube.
-- **Seleção de Time e Contexto no Login:** As rotas de login (`/auth/login`, `/auth/google`) agora aceitam `teamSlug` opcional para direcionar e atualizar imediatamente o `lastTeamId` para o clube acessado pelo usuário (ou para o clube informado caso ele seja manager/membro).
-- **Filtro de Acessos no Admin Dashboard:** O endpoint `/admin/stats` agora ignora acessos do usuário MASTER (`isManager: true`) tanto na contagem total quanto na listagem de últimos acessos de usuários.
-- **Validação de Placar ao Adicionar Gols:** A API agora exige placar do time (`ourScore`) definido e maior que zero para permitir a adição de gols na partida (`SCORE_REQUIRED` e `NO_GOALS_TO_ASSOCIATE`).
+## [3.1.0] - 2026-12-10
 
 ### Adicionado
+- **Ranking e Detalhes de Contribuições de Jogadores (Financeiro):**
+  - Novo endpoint `GET /finance/contributions?seasonId=` retornando o ranking de contribuições por jogador na temporada (jogos participados, jogos em que contribuiu, valor total, percentual e última contribuição).
+  - Novo endpoint `GET /finance/contributions/:playerId?seasonId=` retornando o histórico completo do jogador na temporada (jogos com status de presença e contribuição, totais em jogos/avulsas e lista de contribuições avulsas).
+  - Ambas as rotas protegidas por `authMiddleware`, `adminMiddleware` e `financeMiddleware` (somente admin com gestão financeira habilitada e sem cache).
 - **Auditoria de Usuários (Criação e Edição):**
   - Armazenamento do usuário criador (`createdById`) e editor (`updatedById`) para partidas (`Match`), presenças (`Presence`), gols (`Goal`) e transações financeiras (`FinancialTransaction`).
   - Relacionamentos diretos com chave estrangeira para o model `User` (`createdBy` e `updatedBy` com `onDelete: SetNull`), permitindo joins automáticos e visualização associada diretamente no console/tabelas do Neon.
   - Adicionado campo `updatedAt` nos models `Goal` e `Presence`.
   - Atualização dos controllers (`matches`, `lineup`, `presences`, `goals`, `finance`) para persistir automaticamente `req.auth.userId` e retornar os dados do usuário associado.
   - Migration `20261102153500_add_user_audit_relations`.
+
+### Corrigido
+- **Ocultar Usuário Master/Manager em Membros do Time:** O endpoint `/teams/active/members` agora exclui usuários com flag `isManager: true` da listagem de membros do clube.
+- **Seleção de Time e Contexto no Login:** As rotas de login (`/auth/login`, `/auth/google`) agora aceitam `teamSlug` opcional para direcionar e atualizar imediatamente o `lastTeamId` para o clube acessado pelo usuário (ou para o clube informado caso ele seja manager/membro).
+- **Filtro de Acessos no Admin Dashboard:** O endpoint `/admin/stats` agora ignora acessos do usuário MASTER (`isManager: true`) tanto na contagem total quanto na listagem de últimos acessos de usuários.
+- **Validação de Placar ao Adicionar Gols:** A API agora exige placar do time (`ourScore`) definido e maior que zero para permitir a adição de gols na partida (`SCORE_REQUIRED` e `NO_GOALS_TO_ASSOCIATE`).
 
 ## [3.0.0] - 2026-10-30
 
