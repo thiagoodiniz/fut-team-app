@@ -97,6 +97,220 @@ export async function getFinanceSummary(req: Request, res: Response) {
   return res.json({ seasonId, ...totals })
 }
 
+// GET /finance/contributions?seasonId=
+// Ranking de contribuições por jogador na temporada:
+// - matchesPlayed: jogos disputados (com placar) em que o jogador esteve presente
+// - contributedMatches: jogos distintos da temporada com contribuição (INCOME + jogador + jogo)
+// - totalCents: soma de todas as entradas vinculadas ao jogador na temporada
+export async function getContributionsRanking(req: Request, res: Response) {
+  const { teamId } = req.auth!
+  const parsed = summaryQuerySchema.safeParse(req.query)
+  if (!parsed.success) return badRequest(res, parsed.error)
+
+  const seasonId = await resolveSeasonId(teamId as string, parsed.data.seasonId)
+  if (!seasonId) return res.status(404).json({ error: 'SEASON_NOT_FOUND' })
+
+  const [matches, contributions] = await Promise.all([
+    prisma.match.findMany({
+      where: { teamId: teamId as string, seasonId },
+      select: { id: true, date: true, opponent: true, ourScore: true, theirScore: true },
+    }),
+    prisma.financialTransaction.findMany({
+      where: {
+        teamId: teamId as string,
+        seasonId,
+        type: 'INCOME',
+        playerId: { not: null },
+      },
+      select: { playerId: true, matchId: true, amountCents: true },
+    }),
+  ])
+
+  const matchById = new Map(matches.map((m) => [m.id, m]))
+  const playedMatchIds = matches
+    .filter((m) => m.ourScore !== null && m.theirScore !== null)
+    .map((m) => m.id)
+
+  const presences = playedMatchIds.length
+    ? await prisma.presence.findMany({
+        where: { matchId: { in: playedMatchIds }, present: true },
+        select: { playerId: true },
+      })
+    : []
+
+  type Stats = {
+    matchesPlayed: number
+    contributedMatchIds: Set<string>
+    totalCents: number
+  }
+  const statsByPlayer = new Map<string, Stats>()
+  const getStats = (playerId: string) => {
+    let stats = statsByPlayer.get(playerId)
+    if (!stats) {
+      stats = { matchesPlayed: 0, contributedMatchIds: new Set(), totalCents: 0 }
+      statsByPlayer.set(playerId, stats)
+    }
+    return stats
+  }
+
+  presences.forEach((p) => {
+    getStats(p.playerId).matchesPlayed++
+  })
+
+  contributions.forEach((c) => {
+    const stats = getStats(c.playerId as string)
+    stats.totalCents += c.amountCents
+    if (c.matchId && matchById.has(c.matchId)) stats.contributedMatchIds.add(c.matchId)
+  })
+
+  const players = statsByPlayer.size
+    ? await prisma.player.findMany({
+        where: { teamId: teamId as string, id: { in: Array.from(statsByPlayer.keys()) } },
+        select: { id: true, name: true, nickname: true },
+      })
+    : []
+
+  const ranking = players
+    .map((player) => {
+      const stats = statsByPlayer.get(player.id)!
+      const contributedMatches = stats.contributedMatchIds.size
+
+      const lastMatch = Array.from(stats.contributedMatchIds)
+        .map((id) => matchById.get(id)!)
+        .sort((a, b) => b.date.getTime() - a.date.getTime())[0]
+
+      return {
+        id: player.id,
+        name: player.name,
+        nickname: player.nickname,
+        matchesPlayed: stats.matchesPlayed,
+        contributedMatches,
+        totalCents: stats.totalCents,
+        percentage:
+          stats.matchesPlayed > 0
+            ? Math.min(100, Math.round((contributedMatches / stats.matchesPlayed) * 100))
+            : contributedMatches > 0
+              ? 100
+              : 0,
+        lastContribution: lastMatch
+          ? { matchId: lastMatch.id, date: lastMatch.date, opponent: lastMatch.opponent }
+          : null,
+      }
+    })
+    .sort((a, b) => {
+      if (b.contributedMatches !== a.contributedMatches) {
+        return b.contributedMatches - a.contributedMatches
+      }
+      if (b.totalCents !== a.totalCents) return b.totalCents - a.totalCents
+      return (a.nickname || a.name).localeCompare(b.nickname || b.name)
+    })
+
+  return res.json({ seasonId, contributions: ranking })
+}
+
+// GET /finance/contributions/:playerId?seasonId=
+// Detalhe das contribuições de um jogador: todos os jogos disputados da temporada (presente/ausente,
+// com ou sem contribuição) + jogos sem placar em que houve contribuição + entradas avulsas.
+export async function getPlayerContributions(req: Request, res: Response) {
+  const { teamId } = req.auth!
+  const playerId = req.params.playerId as string
+  const parsed = summaryQuerySchema.safeParse(req.query)
+  if (!parsed.success) return badRequest(res, parsed.error)
+
+  const seasonId = await resolveSeasonId(teamId as string, parsed.data.seasonId)
+  if (!seasonId) return res.status(404).json({ error: 'SEASON_NOT_FOUND' })
+
+  const player = await prisma.player.findFirst({
+    where: { id: playerId, teamId: teamId as string },
+    select: { id: true, name: true, nickname: true },
+  })
+  if (!player) return res.status(404).json({ error: 'PLAYER_NOT_FOUND' })
+
+  const [matches, transactions] = await Promise.all([
+    prisma.match.findMany({
+      where: { teamId: teamId as string, seasonId },
+      orderBy: { date: 'desc' },
+      select: {
+        id: true,
+        date: true,
+        opponent: true,
+        location: true,
+        competition: true,
+        competitionPhase: true,
+        ourScore: true,
+        theirScore: true,
+        presences: { where: { playerId, present: true }, select: { id: true } },
+      },
+    }),
+    prisma.financialTransaction.findMany({
+      where: { teamId: teamId as string, seasonId, type: 'INCOME', playerId },
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        id: true,
+        matchId: true,
+        amountCents: true,
+        description: true,
+        category: true,
+        date: true,
+      },
+    }),
+  ])
+
+  const matchIds = new Set(matches.map((m) => m.id))
+  const centsByMatch = new Map<string, number>()
+  const otherContributions: typeof transactions = []
+
+  transactions.forEach((t) => {
+    if (t.matchId && matchIds.has(t.matchId)) {
+      centsByMatch.set(t.matchId, (centsByMatch.get(t.matchId) ?? 0) + t.amountCents)
+    } else {
+      otherContributions.push(t)
+    }
+  })
+
+  const matchList = matches
+    .filter((m) => (m.ourScore !== null && m.theirScore !== null) || centsByMatch.has(m.id))
+    .map((m) => ({
+      id: m.id,
+      date: m.date,
+      opponent: m.opponent,
+      location: m.location,
+      competition: m.competition,
+      competitionPhase: m.competitionPhase,
+      ourScore: m.ourScore,
+      theirScore: m.theirScore,
+      present: m.presences.length > 0,
+      contributionCents: centsByMatch.get(m.id) ?? null,
+    }))
+
+  const played = matchList.filter((m) => m.ourScore !== null && m.theirScore !== null)
+  const matchesPlayed = played.filter((m) => m.present).length
+  const contributedMatches = centsByMatch.size
+
+  return res.json({
+    seasonId,
+    player,
+    stats: {
+      totalMatches: played.length,
+      matchesPlayed,
+      contributedMatches,
+      presentWithoutContribution: played.filter((m) => m.present && m.contributionCents === null)
+        .length,
+      matchCents: Array.from(centsByMatch.values()).reduce((sum, v) => sum + v, 0),
+      otherCents: otherContributions.reduce((sum, t) => sum + t.amountCents, 0),
+      totalCents: transactions.reduce((sum, t) => sum + t.amountCents, 0),
+      percentage:
+        matchesPlayed > 0
+          ? Math.min(100, Math.round((contributedMatches / matchesPlayed) * 100))
+          : contributedMatches > 0
+            ? 100
+            : 0,
+    },
+    matches: matchList,
+    otherContributions,
+  })
+}
+
 // GET /finance/transactions?seasonId=&type=&matchId=&playerId=
 export async function listTransactions(req: Request, res: Response) {
   const { teamId } = req.auth!

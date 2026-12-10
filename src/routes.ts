@@ -50,6 +50,8 @@ import { financeMiddleware } from './middlewares/finance'
 import {
   createTransaction,
   deleteTransaction,
+  getContributionsRanking,
+  getPlayerContributions,
   getFinanceSummary,
   getMatchFinance,
   listTransactions,
@@ -758,6 +760,8 @@ routes.patch('/goals/:id', authMiddleware, adminMiddleware, require('./modules/g
 // Finance (admin only + habilitado pelo MASTER; sem cache)
 const financeGuard = [authMiddleware, adminMiddleware, financeMiddleware]
 routes.get('/finance/summary', ...financeGuard, getFinanceSummary)
+routes.get('/finance/contributions', ...financeGuard, getContributionsRanking)
+routes.get('/finance/contributions/:playerId', ...financeGuard, getPlayerContributions)
 routes.get('/finance/transactions', ...financeGuard, listTransactions)
 routes.post('/finance/transactions', ...financeGuard, createTransaction)
 routes.patch('/finance/transactions/:id', ...financeGuard, updateTransaction)
